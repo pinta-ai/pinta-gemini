@@ -68,6 +68,7 @@ let cachedSqlite3: string | null | undefined;
 
 /** Candidate absolute paths tried before falling back to a bare `sqlite3` on PATH. */
 const SQLITE3_CANDIDATES = ["/usr/bin/sqlite3", "/opt/homebrew/bin/sqlite3", "/usr/local/bin/sqlite3"];
+const SQLITE_STDERR_CHARS = 64 * 1024;
 
 async function probeSqlite3(): Promise<string | null> {
   for (const candidate of SQLITE3_CANDIDATES) {
@@ -82,7 +83,7 @@ async function probeSqlite3(): Promise<string | null> {
   const onPath = await new Promise<boolean>((resolve) => {
     let child;
     try {
-      child = spawn("sqlite3", ["--version"], { stdio: "ignore" });
+      child = spawn("sqlite3", ["--version"], { stdio: "ignore", timeout: 5000, killSignal: "SIGKILL" });
     } catch {
       resolve(false);
       return;
@@ -109,6 +110,7 @@ async function backupViaCli(bin: string, src: string, dest: string, timeoutMs: n
   await new Promise<void>((resolve, reject) => {
     const child = spawn(bin, [src, `.backup '${dest}'`], { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
+    let truncated = false;
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (fn: () => void): void => {
@@ -126,7 +128,14 @@ async function backupViaCli(bin: string, src: string, dest: string, timeoutMs: n
       timer.unref?.();
     }
     child.stderr?.on("data", (d) => {
-      stderr += String(d);
+      if (stderr.length >= SQLITE_STDERR_CHARS) {
+        truncated = true;
+        return;
+      }
+      const text = String(d);
+      const remaining = SQLITE_STDERR_CHARS - stderr.length;
+      stderr += text.slice(0, remaining);
+      if (text.length > remaining) truncated = true;
     });
     child.on("error", (err) => finish(() => reject(err)));
     child.on("close", (code) => {
@@ -134,7 +143,7 @@ async function backupViaCli(bin: string, src: string, dest: string, timeoutMs: n
         if (code === 0) {
           resolve();
         } else {
-          reject(new Error(`sqlite3 .backup exited ${code}${stderr ? `: ${stderr.trim()}` : ""}`));
+          reject(new Error(`sqlite3 .backup exited ${code}${stderr ? `: ${stderr.trim()}` : ""}${truncated ? " [stderr truncated]" : ""}`));
         }
       });
     });

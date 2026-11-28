@@ -136,6 +136,17 @@ describe("snapshotDb — quiesce-copy fallback (sqlite3Path: null)", () => {
 });
 
 describe("snapshotDb — system sqlite3 CLI path (auto-detected)", () => {
+  it("bounds retained stderr from a noisy backup process and cleans its temporary directory", async () => {
+    const file = fakeDb("noisy.cjs", 'process.stderr.write("x".repeat(256 * 1024)); process.exitCode = 1;');
+    const error: unknown = await snapshotDb(file, { sqlite3Path: process.execPath, tmpDirBase: workDir })
+      .catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) throw new Error("Expected the noisy child to fail");
+    expect(error.message).toContain("[stderr truncated]");
+    expect(error.message.length).toBeLessThan(66_000);
+    expect(fs.readdirSync(workDir)).toEqual(["noisy.cjs"]);
+  });
+
   it.skipIf(!SQLITE3)("produces a valid, queryable backup via `.backup`", async () => {
     resetSqlite3Cache(); // exercise real availability detection + cache
     const dbPath = path.join(workDir, "real.db");
