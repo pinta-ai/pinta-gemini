@@ -39,8 +39,9 @@
  * Per plan §4.2 this module sticks to `node:*` APIs only (no Bun globals) so
  * it runs unmodified whether the sidecar host is Node or Bun.
  */
-import { opendir, stat } from "node:fs/promises";
+import { opendir, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import path from "node:path";
 
 import type {
@@ -52,6 +53,16 @@ import type {
 import { snapshotDb } from "./snapshot.js";
 
 const WRAPPER_ID = "pinta-gemini";
+
+interface ScanControl {
+  signal?: AbortSignal;
+  visited: number;
+}
+
+function missingPath(error: unknown): boolean {
+  return error instanceof Error && "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR");
+}
 
 const ANTIGRAVITY_PROJECT_KEY = "antigravity";
 
@@ -102,49 +113,49 @@ interface Candidate {
 }
 
 /** Recursive, streaming walk yielding every *file* under `dir` (never dirs). */
-async function* walkFiles(dir: string): AsyncGenerator<string> {
-  let entries;
-  try {
-    entries = await opendir(dir);
-  } catch {
-    return; // missing / vanished mid-walk — nothing to yield
-  }
-  try {
-    for await (const entry of entries) {
-      const abs = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        yield* walkFiles(abs);
-      } else if (entry.isFile()) {
-        yield abs;
-      }
-      // symlinks / special entries skipped (avoid escaping the root / cycles)
+async function* walkFiles(dir: string, control: ScanControl): AsyncGenerator<string> {
+  for await (const entry of readEntries(dir, control)) {
+    const abs = path.join(dir, entry.name);
+    if (entry.isDir) {
+      yield* walkFiles(abs, control);
+    } else if (entry.isFile) {
+      yield abs;
     }
-  } catch {
-    return; // dir removed while iterating — end this subtree
   }
 }
 
 /** List direct children of `dir` (name + kind); empty if `dir` is absent. */
-async function* readEntries(dir: string): AsyncGenerator<{ name: string; isDir: boolean; isFile: boolean }> {
+async function* readEntries(dir: string, control: ScanControl): AsyncGenerator<{ name: string; isDir: boolean; isFile: boolean }> {
+  control.signal?.throwIfAborted();
   let entries;
   try {
     entries = await opendir(dir);
-  } catch {
-    return;
+  } catch (error) {
+    control.signal?.throwIfAborted();
+    if (missingPath(error)) return;
+    throw new Error("Gemini transcript directory could not be opened", { cause: error });
   }
   try {
     for await (const entry of entries) {
+      control.signal?.throwIfAborted();
+      if (++control.visited === 128) {
+        control.visited = 0;
+        await yieldToEventLoop();
+        control.signal?.throwIfAborted();
+      }
       yield { name: entry.name, isDir: entry.isDirectory(), isFile: entry.isFile() };
     }
-  } catch {
-    return;
+  } catch (error) {
+    control.signal?.throwIfAborted();
+    if (missingPath(error)) return;
+    throw new Error("Gemini transcript directory scan failed", { cause: error });
   }
 }
 
 /** (1) Gemini CLI — `tmp/<projectHash>/{logs.json, chats/*.{json,jsonl}}`. */
-async function* tmpCandidates(root: string): AsyncGenerator<Candidate> {
+async function* tmpCandidates(root: string, control: ScanControl): AsyncGenerator<Candidate> {
   const tmpRoot = path.join(root, "tmp");
-  for await (const project of readEntries(tmpRoot)) {
+  for await (const project of readEntries(tmpRoot, control)) {
     if (!project.isDir) {
       continue; // only per-project dirs live at tmp/ top level
     }
@@ -162,7 +173,7 @@ async function* tmpCandidates(root: string): AsyncGenerator<Candidate> {
 
     // chats/*.{json,jsonl} (session-log) — direct file children only.
     const chatsDir = path.join(projectDir, "chats");
-    for await (const chat of readEntries(chatsDir)) {
+    for await (const chat of readEntries(chatsDir, control)) {
       if (!chat.isFile || !isChatFile(chat.name)) {
         continue; // skip a stray chats/<uuid>/ subdir and non-chat files
       }
@@ -180,12 +191,12 @@ async function* tmpCandidates(root: string): AsyncGenerator<Candidate> {
 }
 
 /** (2) Antigravity — conversations / brain / annotations / top-level protos. */
-async function* antigravityCandidates(root: string): AsyncGenerator<Candidate> {
+async function* antigravityCandidates(root: string, control: ScanControl): AsyncGenerator<Candidate> {
   const agRoot = path.join(root, "antigravity");
 
   // conversations/<uuid>.db (SQLite → database, session-log)
   const convDir = path.join(agRoot, "conversations");
-  for await (const conv of readEntries(convDir)) {
+  for await (const conv of readEntries(convDir, control)) {
     if (!conv.isFile || !conv.name.endsWith(".db")) {
       continue;
     }
@@ -201,13 +212,13 @@ async function* antigravityCandidates(root: string): AsyncGenerator<Candidate> {
 
   // brain/<uuid>/** — transcript logs are append-log/session-log, rest meta.
   const brainDir = path.join(agRoot, "brain");
-  for await (const session of readEntries(brainDir)) {
+  for await (const session of readEntries(brainDir, control)) {
     if (!session.isDir) {
       continue;
     }
     const sessionId = session.name;
     const sessionDir = path.join(brainDir, sessionId);
-    for await (const abs of walkFiles(sessionDir)) {
+    for await (const abs of walkFiles(sessionDir, control)) {
       const relPath = toPosixRelPath(root, abs);
       yield {
         absPath: abs,
@@ -221,7 +232,7 @@ async function* antigravityCandidates(root: string): AsyncGenerator<Candidate> {
 
   // annotations/<uuid>.pbtxt (rewritten-doc, meta)
   const annDir = path.join(agRoot, "annotations");
-  for await (const ann of readEntries(annDir)) {
+  for await (const ann of readEntries(annDir, control)) {
     if (!ann.isFile || !ann.name.endsWith(".pbtxt")) {
       continue;
     }
@@ -237,7 +248,7 @@ async function* antigravityCandidates(root: string): AsyncGenerator<Candidate> {
 
   // top-level *.pb / *.pbtxt / installation_id (rewritten-doc, other).
   // bin/ and knowledge/ subdirs are simply never descended into.
-  for await (const top of readEntries(agRoot)) {
+  for await (const top of readEntries(agRoot, control)) {
     if (!top.isFile) {
       continue;
     }
@@ -253,22 +264,27 @@ async function* antigravityCandidates(root: string): AsyncGenerator<Candidate> {
   }
 }
 
-async function* candidates(root: string): AsyncGenerator<Candidate> {
-  yield* tmpCandidates(root);
-  yield* antigravityCandidates(root);
+async function* candidates(root: string, control: ScanControl): AsyncGenerator<Candidate> {
+  yield* tmpCandidates(root, control);
+  yield* antigravityCandidates(root, control);
 }
 
-async function* scan(opts: { since?: Date }): AsyncIterable<TranscriptFile> {
+async function* scan(opts: { since?: Date; signal?: AbortSignal }): AsyncIterable<TranscriptFile> {
+  opts.signal?.throwIfAborted();
   const [root] = await roots();
   const sinceMs = opts.since?.getTime();
+  const control: ScanControl = { signal: opts.signal, visited: 0 };
 
-  for await (const cand of candidates(root)) {
+  for await (const cand of candidates(root, control)) {
+    opts.signal?.throwIfAborted();
     let st;
     try {
-      st = await stat(cand.absPath);
-    } catch {
-      continue; // absent / removed between listing and stat (plan §4.1 "삭제됨: 스킵")
+      st = await lstat(cand.absPath);
+    } catch (error) {
+      if (missingPath(error)) continue;
+      throw new Error("Gemini transcript file could not be inspected", { cause: error });
     }
+    opts.signal?.throwIfAborted();
     if (!st.isFile()) {
       continue;
     }
