@@ -93,6 +93,27 @@ function isChatFile(name: string): boolean {
   return name.endsWith(".jsonl") || name.endsWith(".json");
 }
 
+/** The same allowlist as candidates(), usable without walking historical files. */
+export function isExcluded(relPath: string): boolean {
+  const parts = relPath.split("/");
+  if (parts[0] === "tmp") {
+    return !(
+      (parts.length === 3 && parts[2] === "logs.json") ||
+      (parts.length === 4 && parts[2] === "chats" && isChatFile(parts[3]))
+    );
+  }
+  if (parts[0] !== "antigravity") return true;
+  if (parts.length === 2) {
+    return !(parts[1].endsWith(".pb") || parts[1].endsWith(".pbtxt") || parts[1] === "installation_id");
+  }
+  if (parts[1] === "brain" && parts.length >= 4) return false;
+  if (parts.length !== 3) return true;
+  return !(
+    (parts[1] === "conversations" && parts[2].endsWith(".db")) ||
+    (parts[1] === "annotations" && parts[2].endsWith(".pbtxt"))
+  );
+}
+
 /** Strip a single trailing extension to derive a chat sessionId (`x.jsonl` -> `x`). */
 function stem(name: string): string {
   const ext = path.extname(name);
@@ -277,6 +298,7 @@ async function* scan(opts: { since?: Date; signal?: AbortSignal }): AsyncIterabl
 
   for await (const cand of candidates(root, control)) {
     opts.signal?.throwIfAborted();
+    if (isExcluded(cand.relPath)) continue;
     let st;
     try {
       st = await lstat(cand.absPath);
@@ -340,6 +362,7 @@ export const lifecycle: TranscriptSource = {
   roots,
   scan,
   classify,
+  isExcluded,
   // First `database`-semantics implementation in the fleet: Antigravity's
   // conversations/<uuid>.db files go through a consistent snapshot before the
   // sidecar reads them (torn-read / -wal / -shm safety). See snapshot.ts.

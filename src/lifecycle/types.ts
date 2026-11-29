@@ -42,6 +42,8 @@ export interface TranscriptSource {
   roots(): Promise<string[]>; // ['~/.claude/projects']
   scan(opts: { since?: Date; signal?: AbortSignal }): AsyncIterable<TranscriptFile>;
   classify?(relPath: string): TranscriptClass;
+  /** Optional path-only policy for Manager's bounded historical-index reconciliation. */
+  isExcluded?(relPath: string): boolean;
   // 'database' 파일(SQLite 등)의 정합 스냅샷 획득 (backup API / VACUUM INTO).
   // 반환된 임시 파일을 업로드 후 삭제. 미구현이면 해당 파일 스킵 + audit.
   snapshot?(file: TranscriptFile): Promise<string /* tmp absPath */>;
