@@ -87,12 +87,15 @@ describe("built Gemini/Antigravity hooks → loopback OTLP", () => {
     expect(guarded, result.stderr).toHaveLength(1);
     expect(received).toHaveLength(1);
     for (const payload of [guarded[0], received[0]]) {
-      expect(JSON.parse(String(attrs(payload)["pinta.facts"])).items).toMatchObject([
-        { secrets: { count: 1, origins: ["attributes"] } },
-        { secrets: { count: 1, origins: ["toolOutput"] } },
-      ]);
-      expect(JSON.stringify(payload)).not.toContain(inputKey);
-      expect(JSON.stringify(payload)).not.toContain(outputKey);
+      // Core no longer detects or masks: no facts, the original text is present,
+      // and the manager is told how to mask through `pinta.mask_hints`.
+      expect(attrs(payload)["pinta.facts"]).toBeUndefined();
+      expect(attrs(payload)["pinta.credential_matches"]).toBeUndefined();
+      const hints = JSON.parse(String(attrs(payload)["pinta.mask_hints"]));
+      expect(hints.v).toBe(1);
+      expect(hints.bash).toContain("gemini.tool_input");
+      expect(JSON.stringify(payload)).toContain(inputKey);
+      expect(JSON.stringify(payload)).toContain(outputKey);
     }
   });
 
@@ -178,8 +181,10 @@ describe("built Gemini/Antigravity hooks → loopback OTLP", () => {
       "antigravity.model": "claude-sonnet-4-5", "antigravity.model_source": "reported:modelId",
       "antigravity.session_id": "conversation", "pinta.guard.decision": "deny",
     });
-    expect(actual["antigravity.toolCall"]).not.toContain("secretpw");
-    expect(actual["antigravity.toolCall"]).toContain("[REDACTED:cli_password_short]");
+    // Core no longer masks: the original text goes out, the manager masks it.
+    expect(actual["antigravity.toolCall"]).toContain("secretpw");
+    expect(actual["pinta.facts"]).toBeUndefined();
+    expect(JSON.parse(String(actual["pinta.mask_hints"])).bash).toContain("antigravity.toolCall");
     expect(span(guarded[0]).spanId).toBe(span(received[0]).spanId);
     expect(attrs(guarded[0])["antigravity.model"]).toBe(actual["antigravity.model"]);
     expect(attrs(received[1])["antigravity.model"]).toBeUndefined();

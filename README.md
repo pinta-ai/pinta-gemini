@@ -1,5 +1,7 @@
 # pinta-gemini
 
+Masking is done by the Pinta manager. If you point the OTLP endpoint somewhere else without the manager, the original text is sent as-is.
+
 단일 어댑터로 **세 호스트**의 hook 이벤트를 받아 (1) OTLP/HTTP span 으로 forward(관측),
 (2) tool 호출을 원격 guard 로 allow/deny(집행)한다. `pinta-cc`/`pinta-codex`/`pinta-copilot` 의 자매 어댑터로,
 core(otlp/transport/retry-queue/redact/guard/trace)를 공유 패턴으로 재사용한다.

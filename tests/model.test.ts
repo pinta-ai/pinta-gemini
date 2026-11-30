@@ -94,7 +94,7 @@ describe("model evidence", () => {
     }
   });
 
-  it("leaves redaction and scalar OTLP typing intact", () => {
+  it("leaves scalar OTLP typing intact and sends the original text with mask hints", () => {
     const event = {
       cli_version: "0.59.0",
       model: { id: "not-a-supported-shape" },
@@ -106,8 +106,10 @@ describe("model evidence", () => {
     expect(actual["gemini.model_source"]).toBe("requested:llm_request.model");
     expect(actual["gemini.model_raw"]).toBe(JSON.stringify(event.model));
     expect(actual["gemini.llm_request"]).toBe(JSON.stringify(event.llm_request));
-    expect(actual["gemini.tool_input"]).not.toContain("secretpw");
-    expect(actual["gemini.tool_input"]).toContain("[REDACTED:cli_password_short]");
+    // Core no longer masks: the original text goes out, the manager masks it.
+    expect(actual["gemini.tool_input"]).toContain("secretpw");
+    expect(actual["pinta.facts"]).toBeUndefined();
+    expect(JSON.parse(String(actual["pinta.mask_hints"])).bash).toContain("gemini.tool_input");
     expect(attrs("antigravity", "PreToolUse", { cliVersion: "1.2.3", model: "unknown" })["antigravity.model"])
       .toBeUndefined();
   });
