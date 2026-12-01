@@ -162,7 +162,7 @@ describe("built Gemini/Antigravity hooks → loopback OTLP", () => {
     }
   }, 30_000);
 
-  it("uses Antigravity's own fields, preserves raw payload and denies the same model-bearing span", async () => {
+  it("preserves Antigravity's judged provenance but retries denied spans without source content", async () => {
     const toolCall = { name: "run_command", args: { CommandLine: "mysql -psecretpw # DENYME" } };
     const result = await fire("antigravity", "PreToolUse", {
       conversationId: "conversation", workspacePaths: [root], toolCall,
@@ -176,17 +176,23 @@ describe("built Gemini/Antigravity hooks → loopback OTLP", () => {
       conversationId: "conversation", llm_request: { model: "gemini-only-shape" },
     });
     expect(received).toHaveLength(2);
-    const actual = attrs(received[0]);
+    const actual = attrs(guarded[0]);
     expect(actual).toMatchObject({
       "antigravity.model": "claude-sonnet-4-5", "antigravity.model_source": "reported:modelId",
-      "antigravity.session_id": "conversation", "pinta.guard.decision": "deny",
+      "antigravity.session_id": "conversation",
     });
-    // Core no longer masks: the original text goes out, the manager masks it.
+    // The original goes to the loopback guard, never to the disk retry record.
     expect(actual["antigravity.toolCall"]).toContain("secretpw");
     expect(actual["pinta.facts"]).toBeUndefined();
     expect(JSON.parse(String(actual["pinta.mask_hints"])).bash).toContain("antigravity.toolCall");
     expect(span(guarded[0]).spanId).toBe(span(received[0]).spanId);
-    expect(attrs(guarded[0])["antigravity.model"]).toBe(actual["antigravity.model"]);
+    expect(span(guarded[0]).traceId).toBe(span(received[0]).traceId);
+    expect(attrs(received[0])).toMatchObject({
+      "pinta.guard.decision": "deny",
+      "pinta.source.content_withheld": true,
+    });
+    expect(JSON.stringify(received[0])).not.toContain("secretpw");
+    expect(attrs(received[0])["antigravity.model"]).toBeUndefined();
     expect(attrs(received[1])["antigravity.model"]).toBeUndefined();
   });
 
