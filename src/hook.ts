@@ -15,7 +15,7 @@ import { parseInvocation, antigravityProduct } from "./core/agent.js";
 import { normalize } from "./core/normalize.js";
 import { isGuardEvent, isGemini, isSkippedHook } from "./core/types.js";
 import type { Agent, Canonical, DecisionOutput, RawEvent } from "./core/types.js";
-import { attachGuard } from "@pinta-ai/core";
+import { attachGuard, readHookInput } from "@pinta-ai/core";
 import { evaluateGuard } from "./core/guard.js";
 import type { GuardResult } from "./core/guard.js";
 import { deferPayload, Transport } from "./core/transport.js";
@@ -24,10 +24,10 @@ import { buildOtlpPayload } from "./core/otlp.js";
 import { formatDecision } from "./core/decision.js";
 import { logInvocation } from "./core/invocation-log.js";
 
+// Long string values are cut while streaming, where the span cuts them
+// anyway, so a huge tool output cannot balloon this process.
 async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString("utf-8");
+  return readHookInput(process.stdin);
 }
 
 /** Turn boundary → start a fresh trace. gemini=BeforeAgent, antigravity=first PreInvocation. */
